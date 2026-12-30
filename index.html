@@ -15,10 +15,12 @@ label{display:block;margin:12px 0}[hidden]{display:none!important}
 <div id="start"><button id="pil">Sou o piloto (mostrar código)</button><button id="gar" class="alt">Sou a garupa (ler código)</button></div>
 <canvas id="qr" hidden></canvas><video id="cam" playsinline muted hidden></video>
 <button id="scan" hidden>Ler o código da garupa</button>
-<div id="talk" hidden><button id="mute">Desligar meu microfone</button>
+<div id="talk" hidden><label>Volume <input type="range" id="vol" min="1" max="6" step="0.5" value="3"></label>
+<p id="net"></p>
+<button id="mute">Desligar meu microfone</button>
 <label><input type="checkbox" id="vox"> VOX: só transmitir quando eu falar</label>
 <label>Sensibilidade do VOX <input type="range" id="sens" min="1" max="30" value="12"></label>
-<select id="mode" aria-label="Estabilidade"><option value="0">Rápido</option><option value="80" selected>Normal</option><option value="200">Estável</option></select>
+<select id="mode" aria-label="Estabilidade"><option value="0" selected>Rápido</option><option value="80">Normal</option><option value="200">Estável</option></select>
 <button class="alt" onclick="location.reload()">Encerrar</button></div>
 <audio id="out" autoplay></audio>
 <script>//---------------------------------------------------------------------
@@ -12422,17 +12424,23 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 });</script>
 <script>
 const $=id=>document.getElementById(id), say=t=>$('status').textContent=t;
-let pc,mic,muted=false,last=0,lock;
+let pc,mic,ac,boost,muted=false,last=0,lock;
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(()=>say('Pronto para usar sem internet. Ligue o roteador e pareie os fones.')).catch(()=>{});
 async function keepAwake(){try{lock=await navigator.wakeLock.request('screen')}catch{}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&pc)keepAwake()});
 
 async function setup(){
   $('start').hidden=true; keepAwake();
+  ac=new AudioContext({latencyHint:'interactive'}); ac.resume();
+  boost=ac.createGain(); boost.gain.value=+$('vol').value;
+  const lim=ac.createDynamicsCompressor(); lim.threshold.value=-8; lim.knee.value=4; lim.ratio.value=20; lim.attack.value=.003; lim.release.value=.15;
+  boost.connect(lim).connect(ac.destination);
   mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
   pc=new RTCPeerConnection({iceServers:[]});
   pc.addTrack(mic.getAudioTracks()[0],mic);
-  pc.ontrack=e=>{$('out').srcObject=new MediaStream([e.track]);$('out').play().catch(()=>{});setMode()};
+  pc.ontrack=e=>{const st=new MediaStream([e.track]);
+    $('out').srcObject=st;$('out').muted=true;$('out').play().catch(()=>{});
+    ac.createMediaStreamSource(st).connect(boost);ac.resume();setMode()};
   pc.onconnectionstatechange=()=>{const s=pc.connectionState;
     if(s==='connected'){say('Conectado. Pode falar.');$('qr').hidden=$('scan').hidden=$('cam').hidden=true;$('talk').hidden=false}
     if(s==='disconnected')say('Sinal caiu. Aproximem os celulares, tentando voltar…');
@@ -12440,8 +12448,8 @@ async function setup(){
   vox();
 }
 function vox(){
-  const probe=mic.getAudioTracks()[0].clone(), ac=new AudioContext(), an=ac.createAnalyser();
-  ac.createMediaStreamSource(new MediaStream([probe])).connect(an); ac.resume();
+  const probe=mic.getAudioTracks()[0].clone(), an=ac.createAnalyser();
+  ac.createMediaStreamSource(new MediaStream([probe])).connect(an);
   const d=new Float32Array(an.fftSize);
   setInterval(()=>{an.getFloatTimeDomainData(d);
     const rms=Math.sqrt(d.reduce((a,v)=>a+v*v,0)/d.length);
@@ -12450,6 +12458,11 @@ function vox(){
 }
 function setMode(){pc.getReceivers().forEach(r=>{try{r.jitterBufferTarget=+$('mode').value}catch{}})}
 $('mode').onchange=setMode;
+$('vol').oninput=()=>{if(boost)boost.gain.value=+$('vol').value};
+document.addEventListener('click',()=>ac&&ac.resume());
+setInterval(async()=>{if(!pc||pc.connectionState!=='connected')return;
+  const all=await pc.getStats();all.forEach(s=>{if(s.type==='candidate-pair'&&s.nominated&&s.state==='succeeded'&&s.currentRoundTripTime!=null)
+    $('net').textContent='Conexão local entre os celulares. Atraso da rede: '+Math.round(s.currentRoundTripTime*500)+' ms (sem contar os fones).'})},2000);
 $('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'Ligar meu microfone':'Desligar meu microfone'};
 
 // Encurta a descrição da conexão para caber num QR Code
@@ -12465,7 +12478,7 @@ function unpack(txt){
   const l=['v=0','o=- 1 2 IN IP4 127.0.0.1','s=-','t=0 0','a=group:BUNDLE 0',
    'm=audio 9 UDP/TLS/RTP/SAVPF '+d.o,'c=IN IP4 0.0.0.0','a=mid:0','a=sendrecv','a=rtcp-mux',
    'a=ice-ufrag:'+d.u,'a=ice-pwd:'+d.p,'a=fingerprint:sha-256 '+d.f,
-   'a=setup:'+(d.t==='offer'?'actpass':'active'),'a=rtpmap:'+d.o+' opus/48000/2',
+   'a=setup:'+(d.t==='offer'?'actpass':'active'),'a=rtpmap:'+d.o+' opus/48000/2','a=ptime:10',
    ...d.c.map((c,i)=>`a=candidate:${i+1} 1 udp ${2130706431-i} ${c[0]} ${c[1]} typ host`),'a=end-of-candidates'];
   return{type:d.t,sdp:l.join('\r\n')+'\r\n'};
 }
