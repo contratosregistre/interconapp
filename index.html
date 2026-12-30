@@ -15,7 +15,9 @@ label{display:block;margin:12px 0}[hidden]{display:none!important}
 <div id="start"><button id="pil">Sou o piloto (mostrar código)</button><button id="gar" class="alt">Sou a garupa (ler código)</button></div>
 <canvas id="qr" hidden></canvas><video id="cam" playsinline muted hidden></video>
 <button id="scan" hidden>Ler o código da garupa</button>
-<div id="talk" hidden><label>Volume <input type="range" id="vol" min="1" max="6" step="0.5" value="3"></label>
+<div id="talk" hidden><label>Volume <input type="range" id="vol" min="1" max="8" step="0.5" value="4"></label>
+<label>Ganho do meu microfone <input type="range" id="mg" min="1" max="10" step="0.5" value="3"></label>
+<label>Minha voz <meter id="meter" min="0" max="1" value="0" style="width:100%"></meter></label>
 <p id="net"></p>
 <button id="mute">Desligar meu microfone</button>
 <label><input type="checkbox" id="vox"> VOX: só transmitir quando eu falar</label>
@@ -12424,7 +12426,7 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 });</script>
 <script>
 const $=id=>document.getElementById(id), say=t=>$('status').textContent=t;
-let pc,mic,ac,boost,muted=false,last=0,lock;
+let pc,mic,ac,boost,micGain,muted=false,last=0,lock;
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(()=>say('Pronto para usar sem internet. Ligue o roteador e pareie os fones.')).catch(()=>{});
 async function keepAwake(){try{lock=await navigator.wakeLock.request('screen')}catch{}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&pc)keepAwake()});
@@ -12437,7 +12439,13 @@ async function setup(){
   boost.connect(lim).connect(ac.destination);
   mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
   pc=new RTCPeerConnection({iceServers:[]});
-  pc.addTrack(mic.getAudioTracks()[0],mic);
+  const hp=ac.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=120;
+  const pres=ac.createBiquadFilter(); pres.type='peaking'; pres.frequency.value=2500; pres.Q.value=1; pres.gain.value=5;
+  micGain=ac.createGain(); micGain.gain.value=+$('mg').value;
+  const comp=ac.createDynamicsCompressor(); comp.threshold.value=-18; comp.ratio.value=8; comp.attack.value=.003; comp.release.value=.2;
+  const dest=ac.createMediaStreamDestination();
+  ac.createMediaStreamSource(mic).connect(hp).connect(pres).connect(micGain).connect(comp).connect(dest);
+  pc.addTrack(dest.stream.getAudioTracks()[0],dest.stream);
   pc.ontrack=e=>{const st=new MediaStream([e.track]);
     $('out').srcObject=st;$('out').muted=true;$('out').play().catch(()=>{});
     ac.createMediaStreamSource(st).connect(boost);ac.resume();setMode()};
@@ -12453,11 +12461,13 @@ function vox(){
   const d=new Float32Array(an.fftSize);
   setInterval(()=>{an.getFloatTimeDomainData(d);
     const rms=Math.sqrt(d.reduce((a,v)=>a+v*v,0)/d.length);
+    $('meter').value=Math.min(1,rms*micGain.gain.value*4);
     if(rms>$('sens').value/250)last=Date.now();
     mic.getAudioTracks()[0].enabled=!muted&&(!$('vox').checked||Date.now()-last<900)},60);
 }
 function setMode(){pc.getReceivers().forEach(r=>{try{r.jitterBufferTarget=+$('mode').value}catch{}})}
 $('mode').onchange=setMode;
+$('mg').oninput=()=>{if(micGain)micGain.gain.value=+$('mg').value};
 $('vol').oninput=()=>{if(boost)boost.gain.value=+$('vol').value};
 document.addEventListener('click',()=>ac&&ac.resume());
 setInterval(async()=>{if(!pc||pc.connectionState!=='connected')return;
@@ -12478,7 +12488,7 @@ function unpack(txt){
   const l=['v=0','o=- 1 2 IN IP4 127.0.0.1','s=-','t=0 0','a=group:BUNDLE 0',
    'm=audio 9 UDP/TLS/RTP/SAVPF '+d.o,'c=IN IP4 0.0.0.0','a=mid:0','a=sendrecv','a=rtcp-mux',
    'a=ice-ufrag:'+d.u,'a=ice-pwd:'+d.p,'a=fingerprint:sha-256 '+d.f,
-   'a=setup:'+(d.t==='offer'?'actpass':'active'),'a=rtpmap:'+d.o+' opus/48000/2','a=ptime:10',
+   'a=setup:'+(d.t==='offer'?'actpass':'active'),'a=rtpmap:'+d.o+' opus/48000/2','a=ptime:10','a=fmtp:'+d.o+' minptime=10;useinbandfec=1;maxaveragebitrate=64000',
    ...d.c.map((c,i)=>`a=candidate:${i+1} 1 udp ${2130706431-i} ${c[0]} ${c[1]} typ host`),'a=end-of-candidates'];
   return{type:d.t,sdp:l.join('\r\n')+'\r\n'};
 }
